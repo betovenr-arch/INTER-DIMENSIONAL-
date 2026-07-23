@@ -1,0 +1,403 @@
+local ASSET_ID = 12302798284 -- Insira aqui o ID do asset
+local DISTANCIA = 5
+local ALTURA_DO_CHAO = 6.30 -- Distância do modelo em relação ao chão (studs)
+local VELOCIDADE_ROTACAO = 90 -- Velocidade de giro (graus/seg)
+local DISTANCIA_PROXIMITY = 8 -- Distância para AMBOS os prompts aparecerem simultaneamente
+local DISTANCIA_ENTRE_PROMPTS = 2.50 -- Distância exata entre o prompt de Deletar e o de Teleporte (studs)
+local DISTANCIA_TELEPORTE = 2 -- Distância (em studs) onde o jogador reaparece na frente do portal
+local TEMPO_COOLDOWN = 2 -- Contagem regressiva em segundos após usar o teleporte
+local TEMPO_SEGURAR_DELETAR = 2 -- Tempo em segundos para segurar e deletar o portal
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local InsertService = game:GetService("InsertService")
+
+-- Garante/detecta uma pasta central no Workspace para armazenar todos os portais
+local folderPortais = workspace:FindFirstChild("RedeDePortais")
+if not folderPortais then
+	folderPortais = Instance.new("Folder")
+	folderPortais.Name = "RedeDePortais"
+	folderPortais.Parent = workspace
+end
+
+-- Carrega o asset de forma segura
+local function carregarAsset(id)
+	local obj = nil
+	pcall(function()
+		local objects = game:GetObjects("rbxassetid://" .. id)
+		if objects and #objects > 0 then
+			obj = objects[1]
+		end
+	end)
+
+	if not obj then
+		pcall(function()
+			local container = InsertService:LoadAsset(id)
+			if container then
+				obj = container:GetChildren()[1]
+				if obj then
+					obj.Parent = nil
+				end
+				container:Destroy()
+			end
+		end)
+	end
+
+	return obj
+end
+
+-- Ativa scripts e animações internas do modelo
+local function processarAnimacoesEScripts(instancia)
+	if not instancia then return end
+
+	for _, item in ipairs(instancia:GetDescendants()) do
+		if item:IsA("ModuleScript") then
+			pcall(function()
+				local modulo = require(item)
+				if type(modulo) == "function" then
+					task.spawn(modulo)
+				elseif type(modulo) == "table" and type(modulo.Init) == "function" then
+					task.spawn(modulo.Init)
+				end
+			end)
+		elseif item:IsA("Script") or item:IsA("LocalScript") then
+			item.Disabled = false
+			pcall(function() item.Enabled = true end)
+		end
+	end
+
+	local animationController = instancia:FindFirstChildOfClass("AnimationController")
+		or instancia:FindFirstChildOfClass("Humanoid")
+	local animator = animationController and animationController:FindFirstChildOfClass("Animator")
+
+	local animacoes = {}
+	for _, item in ipairs(instancia:GetDescendants()) do
+		if item:IsA("Animation") then
+			table.insert(animacoes, item)
+		end
+	end
+
+	if #animacoes > 0 then
+		if not animationController then
+			animationController = Instance.new("AnimationController")
+			animationController.Parent = instancia
+		end
+		if not animator then
+			animator = Instance.new("Animator")
+			animator.Parent = animationController
+		end
+
+		for _, animObj in ipairs(animacoes) do
+			pcall(function()
+				local track = animator:LoadAnimation(animObj)
+				track:Play()
+			end)
+		end
+	end
+end
+
+-- Rotação contínua e suave da parte visual
+local function aplicarRotacaoEfeito(instancia)
+	local parteEfeito = nil
+	for _, nome in ipairs({"Core", "Glass", "Crystal", "Effect", "Center", "Mirror", "Portal"}) do
+		local item = instancia:FindFirstChild(nome, true)
+		if item and item:IsA("BasePart") then
+			parteEfeito = item
+			break
+		end
+	end
+
+	if not parteEfeito then
+		for _, item in ipairs(instancia:GetDescendants()) do
+			if item:IsA("BasePart") then
+				parteEfeito = item
+				break
+			end
+		end
+	end
+
+	if parteEfeito then
+		RunService.Heartbeat:Connect(function(deltaTime)
+			if parteEfeito and parteEfeito.Parent then
+				parteEfeito.CFrame = parteEfeito.CFrame * CFrame.Angles(0, math.rad(VELOCIDADE_ROTACAO) * deltaTime, 0)
+			end
+		end)
+	end
+end
+
+-- Obtém a lista atualizada de portais ordenados por ID (1, 2)
+local function obterPortaisOrdenados()
+	local portais = {}
+	for _, item in ipairs(folderPortais:GetChildren()) do
+		local id = item:GetAttribute("PortalID")
+		if id then
+			table.insert(portais, {Model = item, ID = id})
+		end
+	end
+	table.sort(portais, function(a, b) return a.ID < b.ID end)
+	return portais
+end
+
+-- Atualiza os textos dos prompts de teleporte
+local function atualizarTextosDosPortais()
+	local portais = obterPortaisOrdenados()
+	local total = #portais
+
+	for i, p in ipairs(portais) do
+		if not p.Model:GetAttribute("EmCooldown") then
+			local centro = p.Model:FindFirstChild("CentroInterativo")
+			if centro then
+				local prompt = centro:FindFirstChildOfClass("ProximityPrompt")
+				if prompt then
+					local proximoIndex = (i % total) + 1
+					local idProximo = portais[proximoIndex].ID
+
+					prompt.ObjectText = "PORTAL #" .. p.ID
+					if total < 2 then
+						prompt.ActionText = "Aguardando Portal #2..."
+					else
+						prompt.ActionText = "Ir para Portal #" .. idProximo
+					end
+				end
+			end
+		end
+	end
+end
+
+-- Reorganiza os IDs da rede quando um portal é deletado
+local function reindexarPortais()
+	local portais = obterPortaisOrdenados()
+	for index, p in ipairs(portais) do
+		p.Model:SetAttribute("PortalID", index)
+		p.Model.Name = "Portal_" .. index
+	end
+	atualizarTextosDosPortais()
+end
+
+-- Executa o teleporte com contagem regressiva
+local function executarTeleporte(player, portalOrigemModel)
+	local portais = obterPortaisOrdenados()
+	local totalPortais = #portais
+
+	if totalPortais < 2 then
+		print("[Rede de Portais] Crie o 2º portal para ativar a teletransportação!")
+		return
+	end
+
+	if portalOrigemModel:GetAttribute("EmCooldown") then
+		return
+	end
+
+	local idOrigem = portalOrigemModel:GetAttribute("PortalID")
+	local indexAtual = nil
+
+	for i, p in ipairs(portais) do
+		if p.ID == idOrigem then
+			indexAtual = i
+			break
+		end
+	end
+
+	if not indexAtual then return end
+
+	local proximoIndex = (indexAtual % totalPortais) + 1
+	local portalDestino = portais[proximoIndex].Model
+
+	local centroDestino = portalDestino:FindFirstChild("CentroInterativo")
+	if centroDestino and player.Character then
+		local destinoFinal = centroDestino.CFrame * CFrame.new(0, 0, -DISTANCIA_TELEPORTE)
+		player.Character:PivotTo(destinoFinal)
+		print(string.format("[Teleporte] %s viajou do Portal #%d -> Portal #%d", player.Name, idOrigem, portalDestino:GetAttribute("PortalID")))
+
+		task.spawn(function()
+			for _, p in ipairs(portais) do
+				p.Model:SetAttribute("EmCooldown", true)
+			end
+
+			for seg = TEMPO_COOLDOWN, 1, -1 do
+				for _, p in ipairs(portais) do
+					local centro = p.Model:FindFirstChild("CentroInterativo")
+					if centro then
+						local prompt = centro:FindFirstChildOfClass("ProximityPrompt")
+						if prompt then
+							prompt.ActionText = "Recarregando (" .. seg .. "s)..."
+						end
+					end
+				end
+				task.wait(1)
+			end
+
+			for _, p in ipairs(portais) do
+				p.Model:SetAttribute("EmCooldown", false)
+			end
+
+			atualizarTextosDosPortais()
+		end)
+	end
+end
+
+-- Configura os dois ProximityPrompts mantendo exatamente 2.50 studs de distância entre si
+local function configurarInteracaoGeral(portalModel, indexPortal, targetCFrame)
+	local _, size = portalModel:GetBoundingBox()
+	local alturaTotal = size.Y
+
+	portalModel:SetAttribute("PortalID", indexPortal)
+	portalModel:SetAttribute("EmCooldown", false)
+
+	---------------------------------------------------------------------
+	-- 1. PROXIMITY PROMPT DE DELETAR (No Topo/Remover)
+	---------------------------------------------------------------------
+	local topoPart = Instance.new("Part")
+	topoPart.Name = "TopoDeleteInterativo"
+	topoPart.Size = Vector3.new(0.2, 0.2, 0.2)
+	local posTopoCFrame = targetCFrame * CFrame.new(0, (alturaTotal / 2) + 0.5, 0)
+	topoPart.CFrame = posTopoCFrame
+	topoPart.Transparency = 1
+	topoPart.CanCollide = false
+	topoPart.Anchored = true
+	topoPart.Parent = portalModel
+
+	local promptDelete = Instance.new("ProximityPrompt")
+	promptDelete.ObjectText = "GERENCIADOR"
+	promptDelete.ActionText = "Deletar Portal"
+	promptDelete.HoldDuration = TEMPO_SEGURAR_DELETAR
+	promptDelete.MaxActivationDistance = DISTANCIA_PROXIMITY
+	promptDelete.RequiresLineOfSight = false
+	promptDelete.Exclusivity = Enum.ProximityPromptExclusivity.AlwaysShow
+	promptDelete.Parent = topoPart
+
+	promptDelete.Triggered:Connect(function(player)
+		print("[Rede de Portais] Portal #" .. tostring(portalModel:GetAttribute("PortalID")) .. " foi deletado!")
+		portalModel:Destroy()
+		task.wait(0.1)
+		reindexarPortais()
+	end)
+
+	---------------------------------------------------------------------
+	-- 2. PROXIMITY PROMPT DO TELEPORTE (Posicionado exatamente 2.50 studs abaixo)
+	---------------------------------------------------------------------
+	local centroPart = Instance.new("Part")
+	centroPart.Name = "CentroInterativo"
+	centroPart.Size = Vector3.new(0.2, 0.2, 0.2)
+	-- Posiciona exatamente 2.50 studs abaixo do prompt topo/delete
+	centroPart.CFrame = posTopoCFrame * CFrame.new(0, -DISTANCIA_ENTRE_PROMPTS, 0)
+	centroPart.Transparency = 1
+	centroPart.CanCollide = false
+	centroPart.Anchored = true
+	centroPart.Parent = portalModel
+
+	local promptTp = Instance.new("ProximityPrompt")
+	promptTp.ObjectText = "PORTAL #" .. indexPortal
+	promptTp.ActionText = "Open Tp"
+	promptTp.HoldDuration = 0
+	promptTp.MaxActivationDistance = DISTANCIA_PROXIMITY
+	promptTp.RequiresLineOfSight = false
+	promptTp.Exclusivity = Enum.ProximityPromptExclusivity.AlwaysShow
+	promptTp.Parent = centroPart
+
+	promptTp.Triggered:Connect(function(player)
+		executarTeleporte(player, portalModel)
+	end)
+
+	---------------------------------------------------------------------
+	-- 3. CLICKDETECTOR (Permite clicar na estrutura do modelo para teleportar)
+	---------------------------------------------------------------------
+	for _, item in ipairs(portalModel:GetDescendants()) do
+		if item:IsA("BasePart") and item ~= centroPart and item ~= topoPart then
+			local clickDetector = Instance.new("ClickDetector")
+			clickDetector.MaxActivationDistance = DISTANCIA_PROXIMITY
+			clickDetector.Parent = item
+
+			clickDetector.MouseClick:Connect(function(player)
+				executarTeleporte(player, portalModel)
+			end)
+		end
+	end
+
+	atualizarTextosDosPortais()
+end
+
+-- Função para detectar a posição exata do chão abaixo de um ponto
+local function obterAlturaChao(posicao)
+	local raycastParams = RaycastParams.new()
+	raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+
+	local rayResult = workspace:Raycast(posicao, Vector3.new(0, -100, 0), raycastParams)
+	if rayResult then
+		return rayResult.Position.Y
+	end
+	return posicao.Y - 3
+end
+
+-- Função principal de Spawn
+local function spawnPortalParaJogador(player)
+	-- LIMITE MÁXIMO DE 2 PORTAIS
+	if #folderPortais:GetChildren() >= 2 then
+		warn("[Rede de Portais] Limite atingido! Delete um portal existente antes de criar outro.")
+		return
+	end
+
+	local character = player.Character or player.CharacterAdded:Wait()
+	local rootPart = character:WaitForChild("HumanoidRootPart", 10)
+
+	if not rootPart then return end
+
+	local asset = carregarAsset(ASSET_ID)
+
+	if asset then
+		local indexNovoPortal = #folderPortais:GetChildren() + 1
+
+		local portalModel = Instance.new("Model")
+		portalModel.Name = "Portal_" .. indexNovoPortal
+		asset.Parent = portalModel
+		portalModel.Parent = folderPortais
+
+		local posFrente = rootPart.CFrame * CFrame.new(0, 0, -DISTANCIA)
+		local chaoY = obterAlturaChao(posFrente.Position)
+
+		local targetCFrame = CFrame.new(posFrente.X, chaoY + ALTURA_DO_CHAO, posFrente.Z) * (rootPart.CFrame - rootPart.CFrame.Position)
+		portalModel:PivotTo(targetCFrame)
+
+		local _, size = portalModel:GetBoundingBox()
+		if size.Y < size.Z or size.Y < size.X then
+			portalModel:PivotTo(portalModel:GetPivot() * CFrame.Angles(math.rad(90), 0, 0))
+		end
+
+		for _, item in ipairs(portalModel:GetDescendants()) do
+			if item:IsA("BasePart") then
+				item.Anchored = true
+			end
+		end
+
+		processarAnimacoesEScripts(portalModel)
+		aplicarRotacaoEfeito(portalModel)
+		configurarInteracaoGeral(portalModel, indexNovoPortal, targetCFrame)
+
+		print(string.format("[Rede de Portais] Portal #%d gerado com sucesso! Total no mapa: %d/2", indexNovoPortal, #folderPortais:GetChildren()))
+	else
+		warn("[Modelo] Não foi possível carregar o ID " .. tostring(ASSET_ID))
+	end
+end
+
+-- Suporte para Script e LocalScript
+local localPlayer = Players.LocalPlayer
+
+if localPlayer then
+	task.spawn(function()
+		spawnPortalParaJogador(localPlayer)
+	end)
+else
+	Players.PlayerAdded:Connect(function(player)
+		player.CharacterAdded:Connect(function()
+			task.wait(1)
+			spawnPortalParaJogador(player)
+		end)
+	end)
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player.Character then
+			task.wait(1)
+			spawnPortalParaJogador(player)
+		end
+	end
+end
