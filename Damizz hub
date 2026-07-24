@@ -1,12 +1,15 @@
 local ASSET_ID = 12302798284 -- Insira aqui o ID do asset
-local DISTANCIA = 5
+local AUDIO_ID = 9063726568 -- ID do áudio de ambiente do portal
+local VOLUME_AUDIO = 0.6 -- Volume do áudio (de 0 a 1)
+
+local DISTANCIA = 4
 local ALTURA_DO_CHAO = 6.30 -- Distância do modelo em relação ao chão (studs)
-local VELOCIDADE_ROTACAO = 90 -- Velocidade de giro (graus/seg)
-local DISTANCIA_PROXIMITY = 8 -- Distância para AMBOS os prompts aparecerem simultaneamente
+local VELOCIDADE_ROTACAO = 91 -- Velocidade de giro (graus/seg)
+local DISTANCIA_PROXIMITY = 7 -- Distância para AMBOS os prompts aparecerem simultaneamente
 local DISTANCIA_ENTRE_PROMPTS = 2.50 -- Distância exata entre o prompt de Deletar e o de Teleporte (studs)
-local DISTANCIA_TELEPORTE = 2 -- Distância (em studs) onde o jogador reaparece na frente do portal
+local DISTANCIA_TELEPORTE = 1.90 -- Distância (em studs) onde o jogador reaparece na frente do portal
 local TEMPO_COOLDOWN = 2 -- Contagem regressiva em segundos após usar o teleporte
-local TEMPO_SEGURAR_DELETAR = 2 -- Tempo em segundos para segurar e deletar o portal
+local TEMPO_SEGURAR_DELETAR = 2.10 -- Tempo em segundos para segurar e deletar o portal
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -236,7 +239,7 @@ local function executarTeleporte(player, portalOrigemModel)
 	end
 end
 
--- Configura os dois ProximityPrompts mantendo exatamente 2.50 studs de distância entre si
+-- Configura os ProximityPrompts, ClickDetectors e Áudio do Portal
 local function configurarInteracaoGeral(portalModel, indexPortal, targetCFrame)
 	local _, size = portalModel:GetBoundingBox()
 	local alturaTotal = size.Y
@@ -274,12 +277,11 @@ local function configurarInteracaoGeral(portalModel, indexPortal, targetCFrame)
 	end)
 
 	---------------------------------------------------------------------
-	-- 2. PROXIMITY PROMPT DO TELEPORTE (Posicionado exatamente 2.50 studs abaixo)
+	-- 2. PROXIMITY PROMPT DO TELEPORTE (Posicionado exatamente a 2.50 studs do topo)
 	---------------------------------------------------------------------
 	local centroPart = Instance.new("Part")
 	centroPart.Name = "CentroInterativo"
 	centroPart.Size = Vector3.new(0.2, 0.2, 0.2)
-	-- Posiciona exatamente 2.50 studs abaixo do prompt topo/delete
 	centroPart.CFrame = posTopoCFrame * CFrame.new(0, -DISTANCIA_ENTRE_PROMPTS, 0)
 	centroPart.Transparency = 1
 	centroPart.CanCollide = false
@@ -300,7 +302,22 @@ local function configurarInteracaoGeral(portalModel, indexPortal, targetCFrame)
 	end)
 
 	---------------------------------------------------------------------
-	-- 3. CLICKDETECTOR (Permite clicar na estrutura do modelo para teleportar)
+	-- 3. SOM AMBIENTE DO PORTAL (3D Posicional)
+	---------------------------------------------------------------------
+	if AUDIO_ID and AUDIO_ID ~= 0 then
+		local somAmbiente = Instance.new("Sound")
+		somAmbiente.Name = "SomAmbientePortal"
+		somAmbiente.SoundId = "rbxassetid://" .. tostring(AUDIO_ID)
+		somAmbiente.Volume = VOLUME_AUDIO
+		somAmbiente.Looped = true
+		somAmbiente.RollOffMinDistance = 5
+		somAmbiente.RollOffMaxDistance = 60
+		somAmbiente.Parent = centroPart
+		somAmbiente:Play()
+	end
+
+	---------------------------------------------------------------------
+	-- 4. CLICKDETECTOR (Permite clicar na estrutura do modelo para teleportar)
 	---------------------------------------------------------------------
 	for _, item in ipairs(portalModel:GetDescendants()) do
 		if item:IsA("BasePart") and item ~= centroPart and item ~= topoPart then
